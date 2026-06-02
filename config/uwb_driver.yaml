@@ -2,7 +2,7 @@ uwb_serial_node:
   ros__parameters:
     port: "/dev/ttyHS2"
     baud: 115200
-    topic: "/uwb/range"
+    topic: "sensor/uwb/range"
     frame_id: "uwb_link"
     init_cmds: [""]
     read_timeout: 1.0

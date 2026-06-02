@@ -24,4 +24,12 @@ def generate_launch_description():
             emulate_tty=True,
             parameters=[LaunchConfiguration('config')],
         ),
+        Node(
+            package='uwb_driver',
+            executable='uwb_logger_node.py',
+            name='uwb_logger_node',
+            output='screen',
+            emulate_tty=True,
+            parameters=[LaunchConfiguration('config')],
+        ),
     ])

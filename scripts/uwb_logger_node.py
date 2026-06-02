@@ -14,6 +14,9 @@ class UwbLoggerNode(Node):
     def __init__(self):
         super().__init__('uwb_logger_node')
 
+        self.declare_parameter('topic', 'sensor/uwb/range')
+        topic = self.get_parameter('topic').value
+
         # logs 폴더 경로
         log_dir = os.path.join(
             os.path.dirname(os.path.abspath(__file__)),
@@ -38,7 +41,7 @@ class UwbLoggerNode(Node):
         self._writer.writeheader()
 
         self._sub = self.create_subscription(
-            UwbRange, '/uwb/range', self._callback, 10)
+            UwbRange, topic, self._callback, 10)
 
         self.get_logger().info(f'Logging to {log_path}')
 
