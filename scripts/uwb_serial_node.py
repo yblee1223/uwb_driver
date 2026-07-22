@@ -134,7 +134,7 @@ class UwbSerialNode(Node):
         self.declare_parameter('frame_id',     'uwb_link')
         self.declare_parameter('init_cmds',    [''])
         self.declare_parameter('read_timeout', 1.0)
-        self.declare_parameter('log_csv',      True)
+        self.declare_parameter('log_csv',      False)
         self.declare_parameter('log_dir',      '')
 
         self._port         = self.get_parameter('port').value

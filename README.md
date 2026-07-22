@@ -204,12 +204,12 @@ uwb_serial_node:
     frame_id: "uwb_link"       # 메시지 header.frame_id
     init_cmds: ["STOP", "DIAG 1", "INITF -ID=42 -ADDR=0 -PADDR=1"]  # 포트 오픈 후 태그에 전송
     read_timeout: 1.0          # 시리얼 readline 타임아웃 (초)
-    log_csv: true              # CSV 로깅 on/off
+    log_csv: false             # CSV 로깅 on/off (기본: 안 함)
     log_dir: ""                # CSV 저장 폴더 (빈 값이면 <패키지>/logs)
 ```
 
 - `init_cmds`: 포트 오픈 직후 순서대로 전송된다. 태그를 진단 모드로 레인징 시작시키는 `STOP → DIAG 1 → INITF ...` 시퀀스를 넣어 둔다. 명령이 불필요하면 `[""]`로 둔다.
-- `log_csv`: `false`로 하면 퍼블리시만 하고 CSV는 남기지 않는다.
+- `log_csv`: 기본 `false` — 퍼블리시만 한다. `true`로 하면 CSV도 남긴다.
 
 ---
 
@@ -303,7 +303,7 @@ float32[] nlos_conf        # NLOS 확신도 (0.0 = LOS, 1.0 = NLOS)
 
 ## 9. CSV 로그
 
-`log_csv: true`이면 `uwb_serial_node`가 실행 시각 기준 타임스탬프 파일명으로 CSV를 생성한다.
+CSV 로깅은 **기본 비활성**이다. `log_csv: true`(또는 `-p log_csv:=true`)로 켜면 `uwb_serial_node`가 실행 시각 기준 타임스탬프 파일명으로 CSV를 생성한다.
 
 저장 경로: `log_dir`(빈 값이면 `<패키지 설치 경로>/logs`)`/uwb_YYYY-MM-DD_HH-MM-SS.csv`
 
