@@ -1,23 +1,127 @@
 #!/usr/bin/env python3
 
 import os
-import sys
+import re
+import csv
 import time
 import threading
+from datetime import datetime
 
 import rclpy
 from rclpy.node import Node
-from std_msgs.msg import Header
-
-_HERE = os.path.dirname(os.path.abspath(__file__))
-if _HERE not in sys.path:
-    sys.path.insert(0, _HERE)
-
-from uwb_parser import is_block_start, parse_block
 
 from uwb_driver.msg import UwbRange
 import serial
 
+
+# ----------------------------- parsing -----------------------------
+
+def _int_list(s):
+    return [int(x) for x in re.findall(r'-?\d+', s)]
+
+
+def _float_list(s):
+    return [float(x) for x in re.findall(r'-?\d+\.?\d*', s)]
+
+
+def is_block_start(line):
+    return line.strip().startswith('seq:')
+
+
+def parse_block(lines):
+    """Parse one firmware output block into a dict.
+
+    Tag firmware format — every scalar line is a fixed 8-slot array
+    (unused slots zero-padded), and CIR is emitted per slot:
+
+      seq:<n>
+      tag:0x........
+      anchor:[a0,..,a7]
+      dist:[..]  noise:[..]  rsl:[..]
+      fpid:[..]  fprsl:[..]  fpns:[..]
+      ppid:[..]  pprsl:[..]
+      CIR[1]:[..40..] ... CIR[8]:[..]
+
+    A slot is a *real* anchor only when its CIR carries data; an empty
+    slot is emitted as ``CIR[k]:[0]``. Anchor IDs themselves may be 0,
+    so validity is decided by CIR content, not by the anchor ID.
+    Only the valid slots are kept in the returned dict.
+    """
+    raw = {}
+    cir = {}
+
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+
+        m = re.match(r'CIR\[(\d+)\]\s*:\s*\[(.*)\]', line)
+        if m:
+            cir[int(m.group(1))] = _float_list(m.group(2).replace('...', ''))
+            continue
+
+        m = re.match(r'(\w+)\s*:\s*(.*)', line)
+        if not m:
+            continue
+        key, val = m.group(1).lower(), m.group(2).strip()
+
+        if key == 'seq':
+            ints = _int_list(val)
+            raw['seq_num'] = ints[0] if ints else 0
+        elif key == 'tag':
+            raw['tag_id'] = val
+        elif key == 'anchor':
+            raw['anchor'] = _int_list(val)
+        elif key == 'dist':
+            raw['dist'] = _float_list(val)
+        elif key == 'noise':
+            raw['noise'] = _float_list(val)
+        elif key == 'rsl':
+            raw['rsl'] = _float_list(val)
+        elif key in ('fpidx', 'fpid'):
+            raw['fpidx'] = _int_list(val)
+        elif key == 'fprsl':
+            raw['fprsl'] = _float_list(val)
+        elif key == 'fpns':
+            raw['fpns'] = _float_list(val)
+        elif key in ('ppidx', 'ppid'):
+            raw['ppidx'] = _int_list(val)
+        elif key == 'pprsl':
+            raw['pprsl'] = _float_list(val)
+
+    if 'seq_num' not in raw or 'tag_id' not in raw or 'anchor' not in raw:
+        return None
+
+    # Valid slots: CIR[k] with real samples. Slot k (1-based) maps to
+    # array position k-1.
+    valid_pos = sorted(k - 1 for k, c in cir.items() if len(c) > 1)
+
+    def sel(name):
+        arr = raw.get(name, [])
+        return [arr[p] for p in valid_pos if p < len(arr)]
+
+    return {
+        'seq_num':    raw['seq_num'],
+        'tag_id':     raw['tag_id'],
+        'anchor_ids': sel('anchor'),
+        'dist':       sel('dist'),
+        'noise':      sel('noise'),
+        'rsl':        sel('rsl'),
+        'fpidx':      sel('fpidx'),
+        'fprsl':      sel('fprsl'),
+        'fpns':       sel('fpns'),
+        'ppidx':      sel('ppidx'),
+        'pprsl':      sel('pprsl'),
+        'cir':        {p: cir[p + 1] for p in valid_pos},
+    }
+
+
+def _at(arr, i, default=0.0):
+    """Safe indexed access — firmware blocks can have mismatched lengths."""
+    return arr[i] if i < len(arr) else default
+
+
+# ----------------------------- node -----------------------------
 
 class UwbSerialNode(Node):
 
@@ -26,10 +130,12 @@ class UwbSerialNode(Node):
 
         self.declare_parameter('port',         '/dev/ttyHS2')
         self.declare_parameter('baud',         115200)
-        self.declare_parameter('topic',        '/uwb/range')
+        self.declare_parameter('topic',        'sensor/uwb/range')
         self.declare_parameter('frame_id',     'uwb_link')
         self.declare_parameter('init_cmds',    [''])
         self.declare_parameter('read_timeout', 1.0)
+        self.declare_parameter('log_csv',      True)
+        self.declare_parameter('log_dir',      '')
 
         self._port         = self.get_parameter('port').value
         self._baud         = self.get_parameter('baud').value
@@ -37,9 +143,15 @@ class UwbSerialNode(Node):
         self._frame_id     = self.get_parameter('frame_id').value
         self._init_cmds    = [c for c in self.get_parameter('init_cmds').value if c]
         self._read_timeout = self.get_parameter('read_timeout').value
+        self._log_csv      = self.get_parameter('log_csv').value
 
         self._pub = self.create_publisher(UwbRange, self._topic, 10)
         self.get_logger().info(f'Publishing on {self._topic}')
+
+        self._writer = None
+        self._file = None
+        if self._log_csv:
+            self._open_csv()
 
         self._ser = None
         self._serial_lock = threading.Lock()
@@ -48,6 +160,68 @@ class UwbSerialNode(Node):
         self._running = True
         self._thread = threading.Thread(target=self._read_loop, daemon=True)
         self._thread.start()
+
+    # ---------- csv ----------
+
+    def _open_csv(self):
+        log_dir = self.get_parameter('log_dir').value or os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), '..', 'logs')
+        os.makedirs(log_dir, exist_ok=True)
+
+        timestamp = datetime.now().strftime('%Y-%m-%d_%H-%M-%S')
+        log_path = os.path.join(log_dir, f'uwb_{timestamp}.csv')
+
+        cir_cols = [f'cir_{i}' for i in range(40)]
+        self._fieldnames = [
+            'wall_time', 'ros_time', 'seq', 'tag', 'anchor_id',
+            'dist', 'noise', 'rsl', 'fpidx', 'fprsl', 'fpns',
+            'ppidx', 'pprsl'
+        ] + cir_cols
+
+        self._file = open(log_path, 'w', newline='')
+        self._writer = csv.DictWriter(self._file, fieldnames=self._fieldnames)
+        self._writer.writeheader()
+        self.get_logger().info(f'Logging to {log_path}')
+
+    def _write_csv(self, msg):
+        wall_time = datetime.now().strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]
+        ros_time = msg.header.stamp.sec * 10**9 + msg.header.stamp.nanosec
+
+        # CIR split — one segment per cir_len entry, keyed by anchor id
+        cir_by_anchor = {}
+        offset = 0
+        for k, length in enumerate(msg.cir_len):
+            if k < len(msg.anchor_ids):
+                anchor_id = msg.anchor_ids[k]
+                cir_by_anchor[anchor_id] = list(msg.cir_data[offset:offset + length])
+            offset += length
+
+        for i, anchor_id in enumerate(msg.anchor_ids):
+            cir_samples = (cir_by_anchor.get(anchor_id, []) + [0.0] * 40)[:40]
+
+            row = {
+                'wall_time': wall_time,
+                'ros_time':  ros_time,
+                'seq':       msg.seq_num,
+                'tag':       msg.tag_id,
+                'anchor_id': anchor_id,
+                'dist':      int(_at(msg.dist, i)),
+                'noise':     round(_at(msg.noise, i), 2),
+                'rsl':       round(_at(msg.rsl, i), 2),
+                'fpidx':     int(_at(msg.fpidx, i, 0)),
+                'fprsl':     round(_at(msg.fprsl, i), 2),
+                'fpns':      round(_at(msg.fpns, i), 2),
+                'ppidx':     int(_at(msg.ppidx, i, 0)),
+                'pprsl':     round(_at(msg.pprsl, i), 2),
+            }
+            for j, val in enumerate(cir_samples):
+                row[f'cir_{j}'] = round(val, 2)
+
+            self._writer.writerow(row)
+
+        self._file.flush()
+
+    # ---------- serial ----------
 
     def _open_serial(self):
         try:
@@ -116,13 +290,13 @@ class UwbSerialNode(Node):
         msg.tag_id          = str(parsed.get('tag_id', ''))
         msg.anchor_ids      = [int(x)   for x in parsed.get('anchor_ids', [])]
         msg.dist            = [float(x) for x in parsed.get('dist',  [])]
+        msg.noise           = [float(x) for x in parsed.get('noise', [])]
         msg.rsl             = [float(x) for x in parsed.get('rsl',   [])]
         msg.fpidx           = [int(x)   for x in parsed.get('fpidx', [])]
         msg.fprsl           = [float(x) for x in parsed.get('fprsl', [])]
         msg.fpns            = [float(x) for x in parsed.get('fpns',  [])]
         msg.ppidx           = [int(x)   for x in parsed.get('ppidx', [])]
         msg.pprsl           = [float(x) for x in parsed.get('pprsl', [])]
-        msg.ppns            = [float(x) for x in parsed.get('ppns',  [])]
 
         cir_dict = parsed.get('cir', {})
         flat, lengths = [], []
@@ -134,12 +308,9 @@ class UwbSerialNode(Node):
         msg.cir_len  = lengths
 
         self._pub.publish(msg)
-        self.get_logger().info(
-            f'seq={msg.seq_num} tag={msg.tag_id} '
-            f'anchors={msg.anchor_ids} dist={msg.dist} rsl={msg.rsl} '
-            f'fpidx={msg.fpidx} fprsl={msg.fprsl} fpns={msg.fpns} '
-            f'ppidx={msg.ppidx} pprsl={msg.pprsl} ppns={msg.ppns} '
-            f'cir_len={msg.cir_len}')
+
+        if self._writer is not None:
+            self._write_csv(msg)
 
     def destroy_node(self):
         self._running = False
@@ -147,6 +318,9 @@ class UwbSerialNode(Node):
         if self._ser and self._ser.is_open:
             self._send_command('STOP')
             self._ser.close()
+        if self._file is not None:
+            self._file.close()
+            self.get_logger().info('CSV file closed')
         super().destroy_node()
 
 
@@ -158,13 +332,10 @@ def main(args=None):
     except KeyboardInterrupt:
         pass
     finally:
-        node._running = False
-        if node._ser and node._ser.is_open:
-            node._send_command('STOP')
-            node._ser.close()
-            node.get_logger().info('Serial port closed')
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
+
 
 if __name__ == '__main__':
     main()

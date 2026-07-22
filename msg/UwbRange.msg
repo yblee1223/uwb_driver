@@ -5,6 +5,7 @@ string   tag_id
 
 int32[]   anchor_ids
 float32[] dist
+float32[] noise
 float32[] rsl
 
 int32[]   fpidx
@@ -13,7 +14,6 @@ float32[] fpns
 
 int32[]   ppidx
 float32[] pprsl
-float32[] ppns
 
 float32[] cir_data
 uint32[]  cir_len

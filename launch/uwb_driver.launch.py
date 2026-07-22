@@ -16,20 +16,20 @@ def generate_launch_description():
             default_value=default_config,
             description='Path to parameter YAML file',
         ),
+        DeclareLaunchArgument(
+            'port',
+            default_value='/dev/ttyHS2',
+            description='Serial port of the UWB tag (overrides the YAML value)',
+        ),
         Node(
             package='uwb_driver',
             executable='uwb_serial_node.py',
             name='uwb_serial_node',
             output='screen',
             emulate_tty=True,
-            parameters=[LaunchConfiguration('config')],
-        ),
-        Node(
-            package='uwb_driver',
-            executable='uwb_logger_node.py',
-            name='uwb_logger_node',
-            output='screen',
-            emulate_tty=True,
-            parameters=[LaunchConfiguration('config')],
+            parameters=[
+                LaunchConfiguration('config'),
+                {'port': LaunchConfiguration('port')},
+            ],
         ),
     ])

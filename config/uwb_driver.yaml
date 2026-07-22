@@ -4,5 +4,5 @@ uwb_serial_node:
     baud: 115200
     topic: "sensor/uwb/range"
     frame_id: "uwb_link"
-    init_cmds: [""]
+    init_cmds: ["STOP", "DIAG 1", "INITF -ID=42 -ADDR=0 -PADDR=1"]
     read_timeout: 1.0

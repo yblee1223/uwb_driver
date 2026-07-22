@@ -16,8 +16,6 @@ rosidl_generate_interfaces(${PROJECT_NAME}
 install(
   PROGRAMS
     scripts/uwb_serial_node.py
-    scripts/uwb_parser.py
-    scripts/uwb_logger_node.py
   DESTINATION lib/${PROJECT_NAME}
 )
 
