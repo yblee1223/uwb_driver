@@ -8,17 +8,33 @@ ROS 2 Humble 패키지. Qorvo **DWM3001 CDK** 보드(펌웨어: `DW3_QM33_SDK`, 
 
 ## 목차
 
-1. [사전 준비](#1-사전-준비)
-2. [하드웨어 연결 및 포트 확인](#2-하드웨어-연결-및-포트-확인)
-3. [펌웨어(FiRa CLI) 설정 — 앵커/태그 명령](#3-펌웨어fira-cli-설정--앵커태그-명령)
-4. [펌웨어 출력 형식](#4-펌웨어-출력-형식)
-5. [빌드](#5-빌드)
-6. [설정 (config/uwb_driver.yaml)](#6-설정-configuwb_driveryaml)
-7. [실행](#7-실행)
-8. [메시지 정의](#8-메시지-정의)
-9. [CSV 로그](#9-csv-로그)
-10. [rosbag → CSV 추출](#10-rosbag--csv-추출)
-11. [패키지 구성](#11-패키지-구성)
+- [uwb\_driver](#uwb_driver)
+  - [목차](#목차)
+  - [1. 사전 준비](#1-사전-준비)
+    - [ROS 2 환경](#ros-2-환경)
+    - [⚠️ Python 인터프리터 주의 (Anaconda 충돌)](#️-python-인터프리터-주의-anaconda-충돌)
+    - [시리얼 포트 권한](#시리얼-포트-권한)
+  - [2. 하드웨어 연결 및 포트 확인](#2-하드웨어-연결-및-포트-확인)
+  - [3. 펌웨어(FiRa CLI) 설정 — 앵커/태그 명령](#3-펌웨어fira-cli-설정--앵커태그-명령)
+    - [역할](#역할)
+    - [주소/세션 매칭 규칙](#주소세션-매칭-규칙)
+    - [예시 명령](#예시-명령)
+    - [⚠️ DIAG는 IDLE 상태에서만 설정 가능](#️-diag는-idle-상태에서만-설정-가능)
+  - [4. 펌웨어 출력 형식](#4-펌웨어-출력-형식)
+  - [5. 빌드](#5-빌드)
+  - [6. 설정 (config/uwb\_driver.yaml)](#6-설정-configuwb_driveryaml)
+  - [7. 실행](#7-실행)
+    - [launch 파일로 실행 (권장)](#launch-파일로-실행-권장)
+    - [개별 실행 / 파라미터 오버라이드](#개별-실행--파라미터-오버라이드)
+    - [실행 순서](#실행-순서)
+    - [토픽 확인](#토픽-확인)
+  - [8. 메시지 정의](#8-메시지-정의)
+    - [`uwb_driver/UwbRange`](#uwb_driveruwbrange)
+    - [`uwb_driver/UwbNlosResult`](#uwb_driveruwbnlosresult)
+  - [9. CSV 로그](#9-csv-로그)
+  - [10. rosbag → CSV 추출](#10-rosbag--csv-추출)
+  - [11. 패키지 구성](#11-패키지-구성)
+  - [12. Voxl에 build하는 순설](#12-voxl에-build하는-순설)
 
 ---
 
@@ -110,8 +126,8 @@ dmesg | grep tty | tail -20
 ### 예시 명령
 
 ```text
-앵커(RESPONDER):  RESPF -ID=42 -ADDR=1 -PADDR=0
-태그(INITIATOR):  INITF -ID=42 -ADDR=0 -PADDR=1
+앵커(RESPONDER):  RESPF -MULTI -ADDR=1 -PADDR=0
+태그(INITIATOR):  INITF -MULTI -ADDR=0 -PADDR=[1,2,3,4,5,6,7,8]
 ```
 
 ### ⚠️ DIAG는 IDLE 상태에서만 설정 가능
@@ -136,28 +152,31 @@ PY
 
 ## 4. 펌웨어 출력 형식
 
-`DIAG 1`이 켜진 태그(INITF)는 각 측정마다 아래 텍스트 블록을 내보낸다. 블록은 `seq:` 라인으로 시작한다.
+`DIAG 1` + `INITF -MULTI`로 시작한 태그는 각 측정마다 아래 텍스트 블록을 내보낸다. 블록은 `seq:` 라인으로 시작한다. 1:N 모드에서는 **모든 스칼라 라인이 8슬롯 고정 배열**(미사용 슬롯은 `0` 패딩)이고, CIR도 슬롯별로 나온다.
 
 ```
 seq:123
 tag:0x4ea0d89c
-anchor:[0]
-dist:[1024]
-noise:[3.20]
-rsl:[-68.5]
-fpidx:[740]
-fprsl:[-69.0]
-fpns:[10.2]
-ppidx:[742]
-pprsl:[-68.0]
-CIR[1]:[0.1, 0.2, ..., 0.0]
+anchor:[1,0,0,0,0,0,0,0]
+dist:[23,0,0,0,0,0,0,0]
+noise:[-80,0,0,0,0,0,0,0]
+rsl:[52.12,0,0,0,0,0,0,0]
+fpidx:[740,0,0,0,0,0,0,0]
+fprsl:[53.61,0,0,0,0,0,0,0]
+fpns:[740.31,0,0,0,0,0,0,0]
+ppidx:[742,0,0,0,0,0,0,0]
+pprsl:[52.12,0,0,0,0,0,0,0]
+CIR[1]:[4,48,42,...]     ← 응답한 앵커: 실제 CIR 샘플
+CIR[2]:[0]              ← 빈 슬롯: [0]
+...
+CIR[8]:[0]
 ```
 
 | 필드 | 설명 |
 |---|---|
 | `seq` | 측정 시퀀스 번호 |
 | `tag` | 태그 ID (hex 문자열) |
-| `anchor` | 측정에 참여한 앵커 ID 목록 |
+| `anchor` | 앵커 ID 슬롯 (8칸 고정) |
 | `dist` | 앵커별 거리 (정수, cm) |
 | `noise` | 노이즈 레벨 |
 | `rsl` | Received Signal Level (dBm) |
@@ -166,12 +185,11 @@ CIR[1]:[0.1, 0.2, ..., 0.0]
 | `fpns` | First Path 시간 (ns) |
 | `ppidx` | Peak Path 샘플 인덱스 |
 | `pprsl` | Peak Path RSL (dBm) |
-| `CIR[n]` | 앵커 n의 Channel Impulse Response 샘플 배열 |
+| `CIR[k]` | k번째 슬롯의 Channel Impulse Response. 빈 슬롯은 `[0]` |
 
-> **이전 펌웨어 대비 변경점**
-> - ➕ `noise` 필드 추가 (`dist`와 `rsl` 사이)
-> - ➖ `ppns`(Peak Path ns) 필드 제거
-> - `rsl`은 그대로 유지
+> **파싱 규칙**: 드라이버는 **`CIR[k]`에 실제 샘플이 있는 슬롯만 유효한 앵커**로 보고, 나머지 0 패딩 슬롯은 버린 뒤 토픽/CSV에 유효 앵커만 넣는다. (앵커 ID 자체는 0이어도 무방 — 유효성은 CIR로 판별) 새 라벨 `fpid`/`ppid`가 오더라도 `fpidx`/`ppidx`로 매핑한다.
+>
+> **이전(단일 앵커) 포맷 대비**: 8슬롯 고정 + 0 패딩, `CIR[1]`~`CIR[8]` 고정. 단일 앵커 가변 포맷도 그대로 파싱된다.
 
 ---
 
@@ -202,13 +220,13 @@ uwb_serial_node:
     baud: 115200               # 보드레이트 (DWM3001 CDK 기본값)
     topic: "sensor/uwb/range"  # 퍼블리시할 토픽 이름
     frame_id: "uwb_link"       # 메시지 header.frame_id
-    init_cmds: ["STOP", "DIAG 1", "INITF -ID=42 -ADDR=0 -PADDR=1"]  # 포트 오픈 후 태그에 전송
+    init_cmds: ["STOP", "DIAG 1", "INITF -MULTI -ADDR=0 -PADDR=[1,2,3,4,5,6,7,8]"]  # 포트 오픈 후 태그에 전송
     read_timeout: 1.0          # 시리얼 readline 타임아웃 (초)
     log_csv: false             # CSV 로깅 on/off (기본: 안 함)
     log_dir: ""                # CSV 저장 폴더 (빈 값이면 <패키지>/logs)
 ```
 
-- `init_cmds`: 포트 오픈 직후 순서대로 전송된다. 태그를 진단 모드로 레인징 시작시키는 `STOP → DIAG 1 → INITF ...` 시퀀스를 넣어 둔다. 명령이 불필요하면 `[""]`로 둔다.
+- `init_cmds`: 포트 오픈 직후 순서대로 전송된다. 태그를 진단 모드로 **1:N(최대 8앵커) 레인징** 시작시키는 `STOP → DIAG 1 → INITF -MULTI ...` 시퀀스를 넣어 둔다. 명령이 불필요하면 `[""]`로 둔다.
 - `log_csv`: 기본 `false` — 퍼블리시만 한다. `true`로 하면 CSV도 남긴다.
 
 ---
@@ -239,8 +257,8 @@ ros2 run uwb_driver uwb_serial_node.py \
 
 ### 실행 순서
 
-1. **앵커** 기동: `RESPF -ID=42 -ADDR=1 -PADDR=0` ([3절](#3-펌웨어fira-cli-설정--앵커태그-명령))
-2. **태그(드라이버)** 실행: launch가 `DIAG 1` + `INITF ...`를 자동 전송 → 블록 출력 → 퍼블리시·기록
+1. **앵커** 기동: 앵커마다 고유 주소로 `RESPF -MULTI -ADDR=<n> -PADDR=0` (n=1..8) ([3절](#3-펌웨어fira-cli-설정--앵커태그-명령))
+2. **태그(드라이버)** 실행: launch가 `DIAG 1` + `INITF -MULTI ...`를 자동 전송 → 8슬롯 블록 출력 → 응답 앵커만 퍼블리시·기록
 
 ### 토픽 확인
 
@@ -366,4 +384,11 @@ uwb_driver/
 │   └── Anchor_260721.hex        # 앵커(RESPONDER) 펌웨어
 └── test/
     └── extract_uwb_csv_from_bag.py  # rosbag2 → CSV 추출 유틸리티
+```
+## 12. Voxl에 build하는 순설
+
+```bash
+git clone https://github.com/yblee1223/uwb_driver.git
+colcon build --packages-select uwb_driver --symlink-install # to ros2_ws/
+chmod +x scripts/uwb_serial_node.py
 ```
