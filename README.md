@@ -294,3 +294,16 @@ uwb_driver/
 └── test/
     └── extract_uwb_csv_from_bag.py  # rosbag2 → CSV 추출 유틸리티
 ```
+
+# 10. Voxl2 
+
+```bash
+앵커(RESPONDER):  RESPF -MULTI -ADDR=1 -PADDR=0 -ID=20
+태그(INITIATOR):  INITF -MULTI -ADDR=0 -PADDR=[1,2,3,4,5,6,7,8] -ID=20
+```
+
+```bash
+git clone https://github.com/yblee1223/uwb_driver.git
+colcon build --packages-select uwb_driver --symlink-install # to ros2_ws/
+chmod +x scripts/uwb_serial_node.py
+```

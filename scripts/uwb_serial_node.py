@@ -1,35 +1,104 @@
 #!/usr/bin/env python3
 
 import os
-import sys
+import re
+import csv
 import time
 import threading
+from datetime import datetime
 
+import yaml
 import rclpy
 from rclpy.node import Node
-from std_msgs.msg import Header
-
-_HERE = os.path.dirname(os.path.abspath(__file__))
-if _HERE not in sys.path:
-    sys.path.insert(0, _HERE)
-
-from uwb_parser import is_block_start, parse_block
+from ament_index_python.packages import get_package_share_directory
 
 from uwb_driver.msg import UwbRange
 import serial
 
+
+# ----------------------------- parsing -----------------------------
+# (기존 uwb_parser.py 로직 그대로 인라인)
+
+def _int_list(s):
+    return [int(x) for x in re.findall(r'-?\d+', s)]
+
+
+def _float_list(s):
+    return [float(x) for x in re.findall(r'-?\d+\.?\d*', s)]
+
+
+def is_block_start(line):
+    return line.strip().startswith('seq:')
+
+
+def parse_block(lines):
+    data = {'cir': {}}
+
+    for raw in lines:
+        line = raw.strip()
+        if not line:
+            continue
+
+        m = re.match(r'CIR\[(\d+)\]:\[(.+)\]', line)
+        if m:
+            anchor_idx = int(m.group(1))
+            values_str = m.group(2).replace('...', '')
+            data['cir'][anchor_idx] = _float_list(values_str)
+            continue
+
+        m = re.match(r'(\w+):(.*)', line)
+        if not m:
+            continue
+        key, val = m.group(1).lower(), m.group(2).strip()
+
+        if key == 'seq':
+            data['seq_num'] = int(val)
+        elif key == 'tag':
+            data['tag_id'] = val
+        elif key == 'anchor':
+            data['anchor_ids'] = _int_list(val)
+        elif key == 'dist':
+            data['dist'] = _float_list(val)
+        elif key == 'rsl':
+            data['rsl'] = _float_list(val)
+        elif key == 'fpidx':
+            data['fpidx'] = _int_list(val)
+        elif key == 'fprsl':
+            data['fprsl'] = _float_list(val)
+        elif key == 'fpns':
+            data['fpns'] = _float_list(val)
+        elif key == 'ppidx':
+            data['ppidx'] = _int_list(val)
+        elif key == 'pprsl':
+            data['pprsl'] = _float_list(val)
+        elif key == 'ppns':
+            data['ppns'] = _float_list(val)
+
+    required = ('seq_num', 'tag_id', 'anchor_ids', 'dist')
+    if not all(k in data for k in required):
+        return None
+
+    return data
+
+
+# ----------------------------- node -----------------------------
 
 class UwbSerialNode(Node):
 
     def __init__(self):
         super().__init__('uwb_serial_node')
 
-        self.declare_parameter('port',         '/dev/ttyHS2')
-        self.declare_parameter('baud',         115200)
-        self.declare_parameter('topic',        '/uwb/range')
-        self.declare_parameter('frame_id',     'uwb_link')
-        self.declare_parameter('init_cmds',    [''])
-        self.declare_parameter('read_timeout', 1.0)
+        # YAML을 노드가 직접 읽어 파라미터 기본값으로 사용한다. (launch 불필요)
+        # 우선순위: 코드 기본값 < YAML < 명령행 -p 오버라이드
+        y = self._load_config()
+
+        self.declare_parameter('port',         y.get('port',         '/dev/ttyACM0'))
+        self.declare_parameter('baud',         y.get('baud',         115200))
+        self.declare_parameter('topic',        y.get('topic',        'sensor/uwb/range'))
+        self.declare_parameter('frame_id',     y.get('frame_id',     'uwb_link'))
+        self.declare_parameter('init_cmds',    y.get('init_cmds',    ['']))
+        self.declare_parameter('read_timeout', y.get('read_timeout', 1.0))
+        self.declare_parameter('log_csv',      y.get('log_csv',      False))
 
         self._port         = self.get_parameter('port').value
         self._baud         = self.get_parameter('baud').value
@@ -37,9 +106,16 @@ class UwbSerialNode(Node):
         self._frame_id     = self.get_parameter('frame_id').value
         self._init_cmds    = [c for c in self.get_parameter('init_cmds').value if c]
         self._read_timeout = self.get_parameter('read_timeout').value
+        self._log_csv      = self.get_parameter('log_csv').value
 
         self._pub = self.create_publisher(UwbRange, self._topic, 10)
         self.get_logger().info(f'Publishing on {self._topic}')
+
+        # CSV 로거 (log_csv=true일 때만 동작, 기본 false = 저장 안 함)
+        self._writer = None
+        self._file = None
+        if self._log_csv:
+            self._open_csv()
 
         self._ser = None
         self._serial_lock = threading.Lock()
@@ -48,6 +124,105 @@ class UwbSerialNode(Node):
         self._running = True
         self._thread = threading.Thread(target=self._read_loop, daemon=True)
         self._thread.start()
+
+    # ---------- config ----------
+
+    def _load_config(self):
+        """launch 없이 노드가 직접 YAML을 읽어 파라미터 기본값을 구성한다.
+
+        `config` 파라미터로 경로를 지정할 수 있고(`-p config:=/path`),
+        비어 있으면 설치된 share/uwb_driver/config/uwb_driver.yaml 을 쓴다.
+        여기서 읽은 값은 declare_parameter의 기본값이 되며, 명령행
+        `-p key:=value` 오버라이드가 항상 우선한다.
+        """
+        self.declare_parameter('config', '')
+        path = self.get_parameter('config').value
+        if not path:
+            try:
+                path = os.path.join(
+                    get_package_share_directory('uwb_driver'),
+                    'config', 'uwb_driver.yaml')
+            except Exception:
+                path = ''
+
+        if path and os.path.isfile(path):
+            with open(path) as f:
+                data = yaml.safe_load(f) or {}
+            params = (data.get('uwb_serial_node', {}) or {}).get('ros__parameters', {}) or {}
+            self.get_logger().info(f'Loaded config: {path}')
+            return params
+
+        self.get_logger().info('No config file found; using built-in defaults')
+        return {}
+
+    # ---------- csv ----------
+
+    def _open_csv(self):
+        # logs 폴더 경로
+        log_dir = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)),
+            '..', 'logs'
+        )
+        os.makedirs(log_dir, exist_ok=True)
+
+        # 파일명 — 실행 시각 기준
+        timestamp = datetime.now().strftime('%Y-%m-%d_%H-%M-%S')
+        log_path = os.path.join(log_dir, f'uwb_{timestamp}.csv')
+
+        # CSV 헤더
+        cir_cols = [f'cir_{i}' for i in range(40)]
+        self._fieldnames = [
+            'wall_time', 'ros_time', 'seq', 'tag', 'anchor_id',
+            'dist', 'rsl', 'fpidx', 'fprsl', 'fpns',
+            'ppidx', 'pprsl', 'ppns'
+        ] + cir_cols
+
+        self._file = open(log_path, 'w', newline='')
+        self._writer = csv.DictWriter(self._file, fieldnames=self._fieldnames)
+        self._writer.writeheader()
+        self.get_logger().info(f'Logging to {log_path}')
+
+    def _write_csv(self, msg):
+        wall_time = datetime.now().strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]
+        ros_time = msg.header.stamp.sec * 10**9 + msg.header.stamp.nanosec
+
+        # CIR 분리 — 앵커별로 40개씩
+        cir_by_anchor = {}
+        offset = 0
+        for i, length in enumerate(msg.cir_len):
+            anchor_id = msg.anchor_ids[i]
+            cir_by_anchor[anchor_id] = list(msg.cir_data[offset:offset + length])
+            offset += length
+
+        # 앵커당 1행
+        for i, anchor_id in enumerate(msg.anchor_ids):
+            cir_samples = cir_by_anchor.get(anchor_id, [])
+            # 40개 고정
+            cir_samples = (cir_samples + [0.0] * 40)[:40]
+
+            row = {
+                'wall_time': wall_time,
+                'ros_time':  ros_time,
+                'seq':       msg.seq_num,
+                'tag':       msg.tag_id,
+                'anchor_id': anchor_id,
+                'dist':      int(msg.dist[i]),
+                'rsl':       round(msg.rsl[i], 2),
+                'fpidx':     msg.fpidx[i],
+                'fprsl':     round(msg.fprsl[i], 2),
+                'fpns':      round(msg.fpns[i], 2),
+                'ppidx':     msg.ppidx[i],
+                'pprsl':     round(msg.pprsl[i], 2),
+                'ppns':      round(msg.ppns[i], 2),
+            }
+            for j, val in enumerate(cir_samples):
+                row[f'cir_{j}'] = round(val, 2)
+
+            self._writer.writerow(row)
+
+        self._file.flush()
+
+    # ---------- serial ----------
 
     def _open_serial(self):
         try:
@@ -134,12 +309,8 @@ class UwbSerialNode(Node):
         msg.cir_len  = lengths
 
         self._pub.publish(msg)
-        self.get_logger().info(
-            f'seq={msg.seq_num} tag={msg.tag_id} '
-            f'anchors={msg.anchor_ids} dist={msg.dist} rsl={msg.rsl} '
-            f'fpidx={msg.fpidx} fprsl={msg.fprsl} fpns={msg.fpns} '
-            f'ppidx={msg.ppidx} pprsl={msg.pprsl} ppns={msg.ppns} '
-            f'cir_len={msg.cir_len}')
+        if self._writer is not None:
+            self._write_csv(msg)
 
     def destroy_node(self):
         self._running = False
@@ -147,6 +318,9 @@ class UwbSerialNode(Node):
         if self._ser and self._ser.is_open:
             self._send_command('STOP')
             self._ser.close()
+        if getattr(self, '_file', None) is not None:
+            self._file.close()
+            self.get_logger().info('CSV file closed')
         super().destroy_node()
 
 
@@ -158,13 +332,10 @@ def main(args=None):
     except KeyboardInterrupt:
         pass
     finally:
-        node._running = False
-        if node._ser and node._ser.is_open:
-            node._send_command('STOP')
-            node._ser.close()
-            node.get_logger().info('Serial port closed')
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
+
 
 if __name__ == '__main__':
     main()
