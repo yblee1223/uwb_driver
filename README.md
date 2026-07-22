@@ -34,7 +34,7 @@ ROS 2 Humble 패키지. Qorvo **DWM3001 CDK** 보드(펌웨어: `DW3_QM33_SDK`, 
   - [9. CSV 로그](#9-csv-로그)
   - [10. rosbag → CSV 추출](#10-rosbag--csv-추출)
   - [11. 패키지 구성](#11-패키지-구성)
-  - [12. Voxl에 build하는 순설](#12-voxl에-build하는-순설)
+  - [12. Voxl에 driver를 사용하는 순서](#12-voxl에-driver를-사용하는-순서)
 
 ---
 
@@ -126,8 +126,8 @@ dmesg | grep tty | tail -20
 ### 예시 명령
 
 ```text
-앵커(RESPONDER):  RESPF -MULTI -ADDR=1 -PADDR=0
-태그(INITIATOR):  INITF -MULTI -ADDR=0 -PADDR=[1,2,3,4,5,6,7,8]
+앵커(RESPONDER):  RESPF -MULTI -ADDR=1 -PADDR=0 -ID=20
+태그(INITIATOR):  INITF -MULTI -ADDR=0 -PADDR=[1,2,3,4,5,6,7,8] -ID=20
 ```
 
 ### ⚠️ DIAG는 IDLE 상태에서만 설정 가능
@@ -233,32 +233,27 @@ uwb_serial_node:
 
 ## 7. 실행
 
-### launch 파일로 실행 (권장)
+노드가 `config/uwb_driver.yaml`을 **직접 읽어** 파라미터 기본값을 구성하므로 **launch 파일이 필요 없다.** `ros2 run`으로 바로 실행한다.
 
 ```bash
-ros2 launch uwb_driver uwb_driver.launch.py
+ros2 run uwb_driver uwb_serial_node.py --ros-args -p port:=/dev/ttyACM0
 ```
 
-`uwb_serial_node` 하나가 실행되어 파싱·퍼블리시·CSV 기록을 모두 수행한다.
-
-포트를 런치 인자로 오버라이드할 수 있다(YAML 값보다 우선):
-
-```bash
-ros2 launch uwb_driver uwb_driver.launch.py port:=/dev/ttyACM3
-ros2 launch uwb_driver uwb_driver.launch.py config:=/path/to/custom.yaml port:=/dev/ttyACM3
-```
-
-### 개별 실행 / 파라미터 오버라이드
+- 우선순위: **코드 기본값 < YAML < `-p` 오버라이드**. YAML 값이 기본으로 적용되고, `-p key:=value`가 항상 우선한다.
+- 다른 config 파일 사용: `-p config:=/path/to/custom.yaml` (지정하면 그 파일을, 비우면 설치된 `share/uwb_driver/config/uwb_driver.yaml`을 읽는다)
+- CSV 켜기: `-p log_csv:=true`
 
 ```bash
-ros2 run uwb_driver uwb_serial_node.py \
-  --ros-args -p port:=/dev/ttyACM3 -p log_csv:=true
+# 커스텀 config + CSV on 예시
+ros2 run uwb_driver uwb_serial_node.py --ros-args \
+  -p config:=$HOME/ros2_humble/src/fire_dept/uwb/uwb_driver/config/uwb_driver.yaml \
+  -p port:=/dev/ttyACM0 -p log_csv:=true
 ```
 
 ### 실행 순서
 
 1. **앵커** 기동: 앵커마다 고유 주소로 `RESPF -MULTI -ADDR=<n> -PADDR=0` (n=1..8) ([3절](#3-펌웨어fira-cli-설정--앵커태그-명령))
-2. **태그(드라이버)** 실행: launch가 `DIAG 1` + `INITF -MULTI ...`를 자동 전송 → 8슬롯 블록 출력 → 응답 앵커만 퍼블리시·기록
+2. **태그(드라이버)** 실행: 노드가 YAML의 `init_cmds`(`STOP → DIAG 1 → INITF -MULTI ...`)를 자동 전송 → 8슬롯 블록 출력 → 응답 앵커만 퍼블리시·기록
 
 ### 토픽 확인
 
@@ -371,21 +366,25 @@ python3 test/extract_uwb_csv_from_bag.py <bag_폴더_경로> --topic sensor/uwb/
 ```
 uwb_driver/
 ├── config/
-│   └── uwb_driver.yaml          # 노드 파라미터 (init_cmds에 태그 기동 시퀀스 포함)
-├── launch/
-│   └── uwb_driver.launch.py     # uwb_serial_node 실행 (config, port 인자)
+│   └── uwb_driver.yaml          # 노드 파라미터 (노드가 직접 읽음, init_cmds에 태그 기동 시퀀스 포함)
 ├── msg/
 │   ├── UwbRange.msg             # 원시 측정값 메시지
 │   └── UwbNlosResult.msg        # NLOS 보정 결과 메시지
 ├── scripts/
-│   └── uwb_serial_node.py       # 시리얼 수신 → 파싱 → 퍼블리시 → CSV 기록 (단일 노드)
+│   └── uwb_serial_node.py       # 시리얼 수신 → 파싱 → 퍼블리시 → CSV 기록 + YAML 로드 (단일 노드, launch 불필요)
 ├── firmware/
 │   ├── Tag_260721.hex           # 태그(INITIATOR) 펌웨어
 │   └── Anchor_260721.hex        # 앵커(RESPONDER) 펌웨어
 └── test/
     └── extract_uwb_csv_from_bag.py  # rosbag2 → CSV 추출 유틸리티
 ```
-## 12. Voxl에 build하는 순설
+## 12. Voxl에 driver를 사용하는 순서
+
+만약 센서 사용시 포트가 UART라면, `frimware/Tag_<date>_uart.hex`를 사용해서 태그 flash
+만약 센서 사용시 포트가 usb라면, `frimware/Tag_<date>_usb.hex`를 사용해서 태그 flash
+
+`<data>`는 가장 최신 일자의 펌웨어를 사용
+
 
 ```bash
 git clone https://github.com/yblee1223/uwb_driver.git

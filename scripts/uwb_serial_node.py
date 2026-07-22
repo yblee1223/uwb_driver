@@ -7,8 +7,10 @@ import time
 import threading
 from datetime import datetime
 
+import yaml
 import rclpy
 from rclpy.node import Node
+from ament_index_python.packages import get_package_share_directory
 
 from uwb_driver.msg import UwbRange
 import serial
@@ -128,14 +130,18 @@ class UwbSerialNode(Node):
     def __init__(self):
         super().__init__('uwb_serial_node')
 
-        self.declare_parameter('port',         '/dev/ttyHS2')
-        self.declare_parameter('baud',         115200)
-        self.declare_parameter('topic',        'sensor/uwb/range')
-        self.declare_parameter('frame_id',     'uwb_link')
-        self.declare_parameter('init_cmds',    [''])
-        self.declare_parameter('read_timeout', 1.0)
-        self.declare_parameter('log_csv',      False)
-        self.declare_parameter('log_dir',      '')
+        # YAML을 노드가 직접 읽어 기본값으로 사용한다. (launch 불필요)
+        # 우선순위: 코드 기본값 < YAML < 명령행 -p 오버라이드
+        y = self._load_config()
+
+        self.declare_parameter('port',         y.get('port',         '/dev/ttyHS2'))
+        self.declare_parameter('baud',         y.get('baud',         115200))
+        self.declare_parameter('topic',        y.get('topic',        'sensor/uwb/range'))
+        self.declare_parameter('frame_id',     y.get('frame_id',     'uwb_link'))
+        self.declare_parameter('init_cmds',    y.get('init_cmds',    ['']))
+        self.declare_parameter('read_timeout', y.get('read_timeout', 1.0))
+        self.declare_parameter('log_csv',      y.get('log_csv',      False))
+        self.declare_parameter('log_dir',      y.get('log_dir',      ''))
 
         self._port         = self.get_parameter('port').value
         self._baud         = self.get_parameter('baud').value
@@ -160,6 +166,36 @@ class UwbSerialNode(Node):
         self._running = True
         self._thread = threading.Thread(target=self._read_loop, daemon=True)
         self._thread.start()
+
+    # ---------- config ----------
+
+    def _load_config(self):
+        """launch 없이 노드가 직접 YAML을 읽어 파라미터 기본값을 구성한다.
+
+        `config` 파라미터로 경로를 지정할 수 있고(`-p config:=/path`),
+        비어 있으면 설치된 share/uwb_driver/config/uwb_driver.yaml 을 쓴다.
+        여기서 읽은 값은 declare_parameter의 기본값이 되며, 명령행
+        `-p key:=value` 오버라이드가 항상 우선한다.
+        """
+        self.declare_parameter('config', '')
+        path = self.get_parameter('config').value
+        if not path:
+            try:
+                path = os.path.join(
+                    get_package_share_directory('uwb_driver'),
+                    'config', 'uwb_driver.yaml')
+            except Exception:
+                path = ''
+
+        if path and os.path.isfile(path):
+            with open(path) as f:
+                data = yaml.safe_load(f) or {}
+            params = (data.get('uwb_serial_node', {}) or {}).get('ros__parameters', {}) or {}
+            self.get_logger().info(f'Loaded config: {path}')
+            return params
+
+        self.get_logger().info('No config file found; using built-in defaults')
+        return {}
 
     # ---------- csv ----------
 
@@ -247,35 +283,51 @@ class UwbSerialNode(Node):
             self.get_logger().info(f'Sent: {cmd.strip()}')
 
     def _read_loop(self):
-        block_lines = []
+        """시리얼을 한 줄씩 읽어 'seq:'~다음 'seq:' 사이를 한 블록으로 모아
+        파싱·발행하는 백그라운드 스레드 루프."""
+        block_lines = []                       # 지금 조립 중인 블록의 줄 목록
 
-        while self._running:
+        while self._running:                   # 노드가 살아있는 동안(_running) 계속 반복
+            # (1) 포트가 닫혀 있으면 1초 쉬고 재연결 시도 — 케이블 분리/재부팅 대응
             if self._ser is None or not self._ser.is_open:
                 time.sleep(1.0)
                 self._open_serial()
                 continue
 
+            # (2) 한 줄 읽기(개행까지). 명령 전송 스레드와 겹치지 않게 lock으로 보호
             try:
                 with self._serial_lock:
                     raw = self._ser.readline()
             except serial.SerialException as e:
+                # 포트 오류 → 포트를 닫아 두면 위 (1)에서 재연결한다
                 self.get_logger().error(f'Read error: {e}')
                 self._ser = None
                 continue
 
-            if not raw:
+            if not raw:                        # (3) 읽기 타임아웃(빈 결과) → 다음 반복
                 continue
 
+            # (4) 바이트→문자열(깨진 바이트는 �로 치환), 앞뒤 공백 제거
             line = raw.decode('utf-8', errors='replace').strip()
-            if not line:
+            if not line:                       # 빈 줄은 버림
                 continue
 
+            # (5) 'seq:'로 시작하면 새 블록의 시작 신호
             if is_block_start(line):
+                # 직전까지 모은 블록을 파싱·발행. 한 블록이 깨져 예외가 나도
+                # 그 블록만 버리고 스레드는 계속 살아있게 try/except로 감쌈
                 if block_lines:
-                    self._process_block(block_lines)
-                block_lines = [line]
+                    try:
+                        self._process_block(block_lines)
+                    except Exception as e:
+                        self.get_logger().warning(f'Dropped malformed block: {e}')
+                block_lines = [line]           # 이 'seq:' 줄로 새 블록 시작
             else:
+                # (6) 블록 중간 줄(tag/anchor/dist/CIR 등)은 계속 누적
                 block_lines.append(line)
+                # 'seq:'가 안 오고 잡음(재시작 로그 등)만 쌓이면 메모리 무한 증가 방지
+                if len(block_lines) > 200:
+                    block_lines = []
 
     def _process_block(self, lines):
         parsed = parse_block(lines)
