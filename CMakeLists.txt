@@ -9,7 +9,6 @@ find_package(rosidl_default_generators REQUIRED)
 
 rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/UwbRange.msg"
-  "msg/UwbNlosResult.msg"
   DEPENDENCIES std_msgs
 )
 
