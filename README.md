@@ -230,6 +230,7 @@ ros2 run uwb_driver uwb_serial_node.py --ros-args -p port:=/dev/ttyACM0
 ros2 run uwb_driver uwb_serial_node.py --ros-args \
   -p config:=$HOME/ros2_humble/src/fire_dept/uwb/uwb_driver/config/uwb_driver.yaml \
   -p port:=/dev/ttyACM0 -p log_csv:=true
+  --log-level debug
 ```
 
 ### 실행 순서
@@ -278,13 +279,3 @@ uint32[]  cir_len          # 앵커별 CIR 샘플 수
 ```
 
 `cir_data`는 앵커 순서대로 이어 붙인 1차원 배열이며, `cir_len[i]`가 i번째 앵커의 샘플 수를 나타낸다.
-
-
-```
-INITF -MULTI -ADDR=0 -PADDR=[1,2,3,4,5,6,7,8] -ID=20
-RESPF -MULTI -ADDR=1 -PADDR=0 -ID=20
-RESPF -MULTI -ADDR=2 -PADDR=0 -ID=20
-RESPF -MULTI -ADDR=3 -PADDR=0 -ID=20
-RESPF
-
-```

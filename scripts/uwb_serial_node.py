@@ -92,9 +92,9 @@ class UwbSerialNode(Node):
         # 우선순위: 코드 기본값 < YAML < 명령행 -p 오버라이드
         y = self._load_config()
 
-        self.declare_parameter('port',         y.get('port',         '/dev/ttyACM0'))
-        self.declare_parameter('baud',         y.get('baud',         115200))
-        self.declare_parameter('topic',        y.get('topic',        'sensor/uwb/range'))
+        self.declare_parameter('port',         y.get('port',         '/dev/ttyHS2'))
+        self.declare_parameter('baud',         y.get('baud',         460800))
+        self.declare_parameter('topic',        y.get('topic',        '/sensor/uwb/range'))
         self.declare_parameter('frame_id',     y.get('frame_id',     'uwb_link'))
         self.declare_parameter('init_cmds',    y.get('init_cmds',    ['']))
         self.declare_parameter('read_timeout', y.get('read_timeout', 1.0))
