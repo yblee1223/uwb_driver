@@ -1,6 +1,6 @@
 uwb_serial_node:
   ros__parameters:
-    port: "/dev/ttyACM0"
+    port: "/dev/ttyH2"
     baud: 460800
     topic: "/sensor/uwb/range"
     frame_id: "uwb_link"
