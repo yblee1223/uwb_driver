@@ -300,6 +300,9 @@ class UwbSerialNode(Node):
         msg.ppns            = [float(x) for x in parsed.get('ppns',  [])]
 
         cir_dict = parsed.get('cir', {})
+
+        self.get_logger().debug(f'Parsed block: anchor_ids={msg.anchor_ids}, dist={msg.dist}')
+
         flat, lengths = [], []
         for idx in sorted(cir_dict.keys()):
             samples = [float(x) for x in cir_dict[idx]]
