@@ -99,6 +99,8 @@ class UwbSerialNode(Node):
         self.declare_parameter('init_cmds',    y.get('init_cmds',    ['']))
         self.declare_parameter('read_timeout', y.get('read_timeout', 1.0))
         self.declare_parameter('log_csv',      y.get('log_csv',      False))
+        # 고보율에서 보드 UART RX 유실 방지용 문자 간 전송 지연(초). 기본 0.5ms.
+        self.declare_parameter('char_delay',   y.get('char_delay',   0.0005))
 
         self._port         = self.get_parameter('port').value
         self._baud         = self.get_parameter('baud').value
@@ -107,6 +109,7 @@ class UwbSerialNode(Node):
         self._init_cmds    = [c for c in self.get_parameter('init_cmds').value if c]
         self._read_timeout = self.get_parameter('read_timeout').value
         self._log_csv      = self.get_parameter('log_csv').value
+        self._char_delay   = self.get_parameter('char_delay').value
 
         self._pub = self.create_publisher(UwbRange, self._topic, 10)
         self.get_logger().info(f'Publishing on {self._topic}')
@@ -243,8 +246,19 @@ class UwbSerialNode(Node):
         if self._ser is None or not self._ser.is_open:
             self.get_logger().warning(f'Cannot send "{cmd}": port not open')
             return
+        # 고보율(예: 460800)에서 보드 UART가 한꺼번에 쏟아진 바이트를 놓쳐
+        # 명령이 깨진다(예: "-PADDR" 유실). 문자 사이에 char_delay 만큼 쉬며
+        # 1바이트씩 flush하여 전송해 유실을 막는다. (손으로 천천히 치는 것과 동일)
+        data = (cmd.strip() + '\r\n').encode()
         with self._serial_lock:
-            self._ser.write((cmd.strip() + '\r\n').encode())
+            if self._char_delay and self._char_delay > 0:
+                for b in data:
+                    self._ser.write(bytes([b]))
+                    self._ser.flush()
+                    time.sleep(self._char_delay)
+            else:
+                self._ser.write(data)
+                self._ser.flush()
             self.get_logger().info(f'Sent: {cmd.strip()}')
 
     def _read_loop(self):

@@ -2,31 +2,8 @@
 
 ROS 2 Humble 패키지. Qorvo **DWM3001 CDK** 보드(펌웨어: `DW3_QM33_SDK`, FiRa DS-TWR)의 시리얼 출력을 수신·파싱하여 ROS 2 토픽으로 퍼블리시한다.
 
----
 
-## 목차
 
-- [uwb\_driver](#uwb_driver)
-  - [목차](#목차)
-  - [1. 사전 준비](#1-사전-준비)
-    - [ROS 2 환경](#ros-2-환경)
-    - [⚠️ Python 인터프리터 주의 (Anaconda 충돌)](#️-python-인터프리터-주의-anaconda-충돌)
-  - [2. 하드웨어 연결 및 포트 확인](#2-하드웨어-연결-및-포트-확인)
-  - [3. 펌웨어(FiRa CLI) 설정 — 앵커/태그 명령](#3-펌웨어fira-cli-설정--앵커태그-명령)
-    - [역할](#역할)
-    - [주소/세션 매칭 규칙](#주소세션-매칭-규칙)
-    - [예시 명령](#예시-명령)
-    - [⚠️ DIAG는 IDLE 상태에서만 설정 가능](#️-diag는-idle-상태에서만-설정-가능)
-  - [4. 펌웨어 출력 형식](#4-펌웨어-출력-형식)
-  - [5. 클론과 빌드](#5-클론과-빌드)
-  - [6. 설정 (config/uwb\_driver.yaml)](#6-설정-configuwb_driveryaml)
-  - [7. 실행](#7-실행)
-    - [실행 순서](#실행-순서)
-    - [토픽 확인](#토픽-확인)
-  - [8. 메시지 정의](#8-메시지-정의)
-    - [`uwb_driver/UwbRange`](#uwb_driveruwbrange)
-
----
 
 ## 1. 사전 준비
 
@@ -58,9 +35,34 @@ sudo apt install python3-serial     # 또는: /usr/bin/python3 -m pip install py
 python3 -c "import serial; print('pyserial', serial.__version__)"
 ```
 
----
 
-## 2. 하드웨어 연결 및 포트 확인
+
+## 2. 클론과 빌드
+```bash
+git clone -b version/1.0 --single-branch https://github.com/yblee1223/uwb_driver.git 
+# 꼭 version/1.0 브랜치를 사용해야함
+chmod +x uwb_driver/scripts/uwb_serial_node.py 
+# node 파일의 실행 권환 부여, voxl에서 사용시 필수!
+```
+
+```bash
+conda deactivate                       
+# 시스템 Python 3.10 사용, 
+# import 에러가 나면 꼭 확인, which python으로 python 실행경로를 볼 수 있음
+cd ~/ros2_humble
+colcon build --packages-select uwb_driver --symlink-install
+source install/setup.bash
+```
+
+만약 이전 캐시가 남아 문제가 생기면:
+
+```bash
+rm -rf build/uwb_driver install/uwb_driver
+colcon build --packages-select uwb_driver --symlink-install
+source install/setup.bash
+```
+
+## 3. 하드웨어 연결 및 포트 확인
 
 DWM3001 CDK 보드 1개는 보통 **2개의 CDC 시리얼 포트**로 열거된다(온보드 J-Link VCOM + 애플리케이션 CDC). 따라서 태그·앵커 2대를 연결하면 `/dev/ttyACM0` ~ `/dev/ttyACM3`처럼 여러 개가 나타난다.
 
@@ -70,37 +72,25 @@ DWM3001 CDK 보드 1개는 보통 **2개의 CDC 시리얼 포트**로 열거된�
 | VOXL2 (Modal AI) | `/dev/ttyHS2` | USB 포트 |
 | VOXL2 (Modal AI) | `/dev/ttyHS2` | UART 포트 |
 
-포트 확인:
+포트 연결 확인:
 
 ```bash
 ls -l /dev/ttyACM* /dev/ttyHS*
 ```
 
-JLink 포트확인:
+nordic & Jlink port 확인:
 ```bash
-c=0; for l in /dev/serial/by-id/*SEGGER*; do [ -e "$l" ] || continue; echo "SN $(basename "$l"|sed -E 's/.*J-Link_0*([0-9]+)-if00/\1/') -> $(readlink -f "$l")"; c=$((c+1)); done; echo "firmware 포트: ${c}개"
-```
-
-Nordic 포트확인:
-```bash
-for l in /dev/serial/by-id/*Nordic*; do
-  [ -e "$l" ] || continue
-  prod=$(echo "$l" | grep -oE "Product_[A-F0-9]+" | cut -d_ -f2)
-  port=$(readlink -f "$l")
-  echo "$port  (Nordic $prod)"
-done | sort
+# uwb_driver 디렉토리에서 
+source tools/flash.sh
+uwb-ports
 ```
 
 
-어느 포트가 명령을 받는 애플리케이션 CDC인지 헷갈리면, 해당 포트에 `HELP\r\n`을 보내 응답하는 포트를 찾는다. 응답 배너에 `DWM3001CDK - DW3_QM33_SDK - FreeRTOS`가 보이면 맞는 포트다.
-
----
-
-## 3. 펌웨어(FiRa CLI) 설정 — 앵커/태그 명령
+## 4. 펌웨어(FiRa CLI) 설정 — 앵커/태그 명령
 
 펌웨어는 Qorvo `DW3_QM33_SDK`의 **FiRa CLI**다. 명령 형식은 `CMD -OPT=VALUE`, 개행은 `\r\n`.
 
-tag firmware: `firmware/UWB_Tag_firmware.hex`
+tag firmware: `firmware/UWB_Tag_UART.hex`
 anchor firmware: `firmware/UWB_Anchor_firmware.hex`
 
 ### 역할
@@ -143,9 +133,9 @@ INITF -MULTI -ADDR=0 -PADDR=[1,2,3,4,5,6,7,8] -ID=20
 
 **앵커는 드라이버가 제어하지 않으므로 별도로 띄워야 한다.** (앵커 포트에 직접 접속하거나, 앵커에서 `SAVE`로 기본앱을 저장해 부팅 시 자동 시작)
 
----
 
-## 4. 펌웨어 출력 형식
+
+## 5. 펌웨어 출력 형식
 
 | 필드 | 설명 |
 |---|---|
@@ -163,34 +153,6 @@ INITF -MULTI -ADDR=0 -PADDR=[1,2,3,4,5,6,7,8] -ID=20
 | `CIR[k]` | k번째 슬롯의 Channel Impulse Response. |
 
 
----
-
-## 5. 클론과 빌드
-```bash
-git clone -b version/1.0 --single-branch https://github.com/yblee1223/uwb_driver.git 
-# 꼭 version/1.0 브랜치를 사용해야함
-chmod +x uwb_driver/scripts/uwb_serial_node.py 
-# node 파일의 실행 권환 부여, voxl에서 사용시 필수!
-```
-
-```bash
-conda deactivate                       
-# 시스템 Python 3.10 사용, 
-# import 에러가 나면 꼭 확인, which python으로 python 실행경로를 볼 수 있음
-cd ~/ros2_humble
-colcon build --packages-select uwb_driver --symlink-install
-source install/setup.bash
-```
-
-만약 이전 캐시가 남아 문제가 생기면:
-
-```bash
-rm -rf build/uwb_driver install/uwb_driver
-colcon build --packages-select uwb_driver --symlink-install
-source install/setup.bash
-```
-
----
 
 ## 6. 설정 (config/uwb_driver.yaml)
 
@@ -210,33 +172,97 @@ uwb_serial_node:
 - `init_cmds`: 포트 오픈 직후 순서대로 전송된다. 태그를 진단 모드로 **1:N(최대 8앵커) 레인징** 시작시키는 `STOP → DIAG 1 → INITF -MULTI ...` 시퀀스를 넣어 둔다. 명령이 불필요하면 `[""]`로 둔다.
 - `log_csv`: 기본 `false` — 퍼블리시만 한다. `true`로 하면 CSV도 남긴다.
 
----
 
 ## 7. 실행
 
-노드가 `config/uwb_driver.yaml`을 **직접 읽어** 파라미터 기본값을 구성하므로 **launch 파일이 필요 없다.** `ros2 run`으로 바로 실행한다.
+노드가 `config/uwb_driver.yaml`을 **직접 읽어** 파라미터 기본값을 구성한다. 그래서 **`ros2 run`과 `ros2 launch` 둘 다 동작하고, 결과도 같다.**
 
-태그의 포트 변경시에 옵션:
+| | `ros2 run` | `ros2 launch` |
+|---|---|---|
+| 옵션 문법 | `--ros-args -p key:=value` | `key:=value` |
+| 로그 파일 | 남지 않음 (터미널만) | `~/.ros/log/` 에 저장 |
+| 여러 노드 동시 실행 | 불가 (터미널 1개당 1노드) | 가능 |
+| 쓰기 좋은 때 | 빠른 디버깅, 재시작 반복 | 실험 기록, 나중에 노드 추가 |
+
+### 7.1 `ros2 run`
+
 ```bash
-ros2 run uwb_driver uwb_serial_node.py --ros-args -p port:=/dev/ttyACM0
+ros2 run uwb_driver uwb_serial_node.py
 ```
 
-- 우선순위: **코드 기본값 < YAML < `-p` 오버라이드**. YAML 값이 기본으로 적용되고, `-p key:=value`가 항상 우선한다.
-- 다른 config 파일 사용: `-p config:=/path/to/custom.yaml` (지정하면 그 파일을, 비우면 설치된 `share/uwb_driver/config/uwb_driver.yaml`을 읽는다)
-- CSV 켜기: `-p log_csv:=true`
+옵션을 줄 때는 **`--ros-args`를 반드시 앞에** 붙인다. 빠뜨리면 조용히 무시된다.
 
 ```bash
-# 커스텀 config + CSV on 예시
+ros2 run uwb_driver uwb_serial_node.py --ros-args -p port:=/dev/ttyACM3
+```
+
+| 하고 싶은 것 | 옵션 |
+|---|---|
+| 포트 변경 | `-p port:=/dev/ttyACM3` |
+| 보드레이트 변경 | `-p baud:=460800` |
+| 토픽 이름 변경 | `-p topic:=/uwb/range` |
+| CSV 로깅 켜기 | `-p log_csv:=true` |
+| 다른 config 파일 | `-p config:=/path/to/custom.yaml` |
+| 로그 레벨 | `--log-level debug` |
+
+`--log-level`은 파라미터가 아니라 **ROS 인자**라서 `-p` 없이 쓴다.
+
+```bash
+# 커스텀 config + CSV on + debug 로그
 ros2 run uwb_driver uwb_serial_node.py --ros-args \
   -p config:=$HOME/ros2_humble/src/fire_dept/uwb/uwb_driver/config/uwb_driver.yaml \
-  -p port:=/dev/ttyACM0 -p log_csv:=true
+  -p port:=/dev/ttyACM3 -p log_csv:=true \
   --log-level debug
 ```
+
+### 7.2 `ros2 launch`
+
+```bash
+ros2 launch uwb_driver uwb_driver.launch.py
+```
+
+launch 인자는 `--ros-args`도 `-p`도 필요 없다.
+
+```bash
+ros2 launch uwb_driver uwb_driver.launch.py port:=/dev/ttyACM3 log_level:=debug
+```
+
+| 인자 | 기본값 | 설명 |
+|---|---|---|
+| `config` | 설치된 `share/uwb_driver/config/uwb_driver.yaml` | 파라미터 YAML 경로 |
+| `port` | (빈 값 → YAML) | 시리얼 포트 |
+| `baud` | (빈 값 → YAML) | 보드레이트 |
+| `topic` | (빈 값 → YAML) | 퍼블리시 토픽 |
+| `log_csv` | (빈 값 → YAML) | CSV 로깅 on/off |
+| `log_level` | (빈 값 → `info`) | `debug`\|`info`\|`warn`\|`error`\|`fatal` |
+
+**빈 값은 "지정 안 함"을 뜻한다.** 인자를 주지 않으면 YAML 값이 그대로 살아 있고, 준 것만 덮어쓴다.
+
+```bash
+# 전체 인자 목록 보기
+ros2 launch uwb_driver uwb_driver.launch.py --show-args
+```
+
+`frame_id`, `read_timeout`, `init_cmds`는 launch 인자로 노출되어 있지 않다. 바꾸려면 YAML을 수정하거나 `config:=`로 다른 파일을 지정한다.
+
+> ⚠️ `ros2 launch --debug`는 **launch 시스템 자체**의 디버그 모드다. 노드 로그 레벨과 무관하니 `log_level:=debug`를 쓴다.
+
+### 7.3 우선순위
+
+두 방식 모두 동일하다.
+
+```
+코드 하드코딩  <  YAML  <  명령행 오버라이드
+```
+
+YAML 값이 `declare_parameter`의 기본값 자리로 들어가고, `-p`(run) 또는 launch 인자가 그 위를 덮는다. 예를 들어 YAML에 `baud: 115200`이 있어도 `-p baud:=460800`을 주면 460800이 쓰인다.
 
 ### 실행 순서
 
 1. **앵커** 기동: 앵커마다 고유 주소로 `RESPF -MULTI -ADDR=<n> -PADDR=0` (n=1..8) ([3절](#3-펌웨어fira-cli-설정--앵커태그-명령))
 2. **태그(드라이버)** 실행: 노드가 YAML의 `init_cmds`(`STOP → DIAG 1 → INITF -MULTI ...`)를 자동 전송 → 8슬롯 블록 출력 → 응답 앵커만 퍼블리시·기록
+
+앵커가 먼저 듣고 있어야 태그가 세션을 연다. 앵커 설정은 [`tools/`의 `uwb-up`](docs/how%20to%20use%20tools.md)으로 한 번에 할 수도 있다.
 
 ### 토픽 확인
 
