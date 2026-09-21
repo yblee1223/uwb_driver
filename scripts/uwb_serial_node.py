@@ -96,7 +96,13 @@ class UwbSerialNode(Node):
         self.declare_parameter('baud',         y.get('baud',         460800))
         self.declare_parameter('topic',        y.get('topic',        '/sensor/uwb/range'))
         self.declare_parameter('frame_id',     y.get('frame_id',     'uwb_link'))
+        # 어느 보드에 붙는지. tag: 태그에 init_cmds(INITF), listener: LISTENF 보드에
+        # listener_init_cmds. 두 보드의 출력은 바이트 단위로 같아 파싱은 공통이다.
+        self.declare_parameter('mode',         y.get('mode',         'tag'))
         self.declare_parameter('init_cmds',    y.get('init_cmds',    ['']))
+        self.declare_parameter('listener_init_cmds',
+                               y.get('listener_init_cmds',
+                                     ['STOP', 'LINK 1', 'LINKSTAT 0', 'LISTENF']))
         self.declare_parameter('read_timeout', y.get('read_timeout', 1.0))
         self.declare_parameter('log_csv',      y.get('log_csv',      False))
         # 고보율에서 보드 UART RX 유실 방지용 문자 간 전송 지연(초). 기본 0.5ms.
@@ -106,13 +112,18 @@ class UwbSerialNode(Node):
         self._baud         = self.get_parameter('baud').value
         self._topic        = self.get_parameter('topic').value
         self._frame_id     = self.get_parameter('frame_id').value
-        self._init_cmds    = [c for c in self.get_parameter('init_cmds').value if c]
+        self._mode         = self.get_parameter('mode').value
+        if self._mode not in ('tag', 'listener'):
+            raise ValueError(f"mode must be 'tag' or 'listener', got {self._mode!r}")
+        cmds_key = 'init_cmds' if self._mode == 'tag' else 'listener_init_cmds'
+        self._init_cmds    = [c for c in self.get_parameter(cmds_key).value if c]
         self._read_timeout = self.get_parameter('read_timeout').value
         self._log_csv      = self.get_parameter('log_csv').value
         self._char_delay   = self.get_parameter('char_delay').value
 
         self._pub = self.create_publisher(UwbRange, self._topic, 10)
         self.get_logger().info(f'Publishing on {self._topic}')
+        self.get_logger().info(f'Mode: {self._mode}')
 
         # CSV 로거 (log_csv=true일 때만 동작, 기본 false = 저장 안 함)
         self._writer = None

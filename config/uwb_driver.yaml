@@ -1,9 +1,11 @@
 uwb_serial_node:
   ros__parameters:
-    port: "/dev/ttyACM5"
+    port: "/dev/ttyACM0"
     baud: 460800
     topic: "/sensor/uwb/range"
     frame_id: "uwb_link"
-    init_cmds: ["stop", "DIAG 1", "INITF -MULTI -ADDR=0 -PADDR=[1,2,3,4,5,6,7,8] ID=20"]
+    mode: "tag"                # tag | listener. 태그(INITF)에 붙는지, 리스너(LISTENF)에 붙는지
+    init_cmds: ["stop", "DIAG 1", "INITF -MULTI -ADDR=0 -PADDR=[1,2,3,4,5,6,7,8] ID=20"]   # mode=tag 일 때 전송
+    listener_init_cmds: ["STOP", "LINK 1", "LINKSTAT 0", "LISTENF"]   # mode=listener 일 때 전송. LINK는 태그와 같은 짝 id, LINKSTAT 0은 카운터 초기화
     read_timeout: 1.0
     char_delay: 0.0005         # 명령 문자 간 전송 지연(초). 고보율 UART 유실 방지(0이면 통째 전송)

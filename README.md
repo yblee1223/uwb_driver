@@ -163,13 +163,17 @@ uwb_serial_node:
     baud: 115200               # 보드레이트 (DWM3001 CDK 기본값)
     topic: "sensor/uwb/range"  # 퍼블리시할 토픽 이름
     frame_id: "uwb_link"       # 메시지 header.frame_id
-    init_cmds: ["STOP", "DIAG 1", "INITF -MULTI -ADDR=0 -PADDR=[1,2,3,4,5,6,7,8]"]  # 포트 오픈 후 태그에 전송
+    mode: "tag"                # tag | listener (태그에 붙는지, 리스너에 붙는지)
+    init_cmds: ["STOP", "DIAG 1", "INITF -MULTI -ADDR=0 -PADDR=[1,2,3,4,5,6,7,8]"]  # mode=tag: 포트 오픈 후 태그에 전송
+    listener_init_cmds: ["STOP", "LINK 1", "LINKSTAT 0", "LISTENF"]  # mode=listener: 리스너에 전송. LINK는 태그와 같은 id
     read_timeout: 1.0          # 시리얼 readline 타임아웃 (초)
     log_csv: false             # CSV 로깅 on/off (기본: 안 함)
     log_dir: ""                # CSV 저장 폴더 (빈 값이면 <패키지>/logs)
 ```
 
 - `init_cmds`: 포트 오픈 직후 순서대로 전송된다. 태그를 진단 모드로 **1:N(최대 8앵커) 레인징** 시작시키는 `STOP → DIAG 1 → INITF -MULTI ...` 시퀀스를 넣어 둔다. 명령이 불필요하면 `[""]`로 둔다.
+- `mode`: 기본 `tag`. `listener`로 두면 `init_cmds` 대신 `listener_init_cmds`를 보낸다. 리스너의 출력은 태그와 바이트 단위로 같으므로 파싱·토픽은 동일하다 ([7.4절](#74-리스너-모드--지상국에서-태그-출력-받기)).
+- `listener_init_cmds`: `mode=listener`일 때 리스너 보드에 보내는 시퀀스. `LINK <n>`은 태그에 넣은 짝 id와 같아야 하고 IDLE에서만 받으므로 `STOP` 뒤에 둔다. `LINKSTAT 0`은 손실 카운터 초기화. 리스너에 `LINK`가 `SAVE`돼 있으면 `LINK` 줄은 생략해도 된다.
 - `log_csv`: 기본 `false` — 퍼블리시만 한다. `true`로 하면 CSV도 남긴다.
 
 
@@ -202,6 +206,7 @@ ros2 run uwb_driver uwb_serial_node.py --ros-args -p port:=/dev/ttyACM3
 | 보드레이트 변경 | `-p baud:=460800` |
 | 토픽 이름 변경 | `-p topic:=/uwb/range` |
 | CSV 로깅 켜기 | `-p log_csv:=true` |
+| 리스너 모드 | `-p mode:=listener` ([7.4절](#74-리스너-모드--지상국에서-태그-출력-받기)) |
 | 다른 config 파일 | `-p config:=/path/to/custom.yaml` |
 | 로그 레벨 | `--log-level debug` |
 
@@ -234,6 +239,7 @@ ros2 launch uwb_driver uwb_driver.launch.py port:=/dev/ttyACM3 log_level:=debug
 | `baud` | (빈 값 → YAML) | 보드레이트 |
 | `topic` | (빈 값 → YAML) | 퍼블리시 토픽 |
 | `log_csv` | (빈 값 → YAML) | CSV 로깅 on/off |
+| `mode` | (빈 값 → YAML) | `tag` \| `listener` |
 | `log_level` | (빈 값 → `info`) | `debug`\|`info`\|`warn`\|`error`\|`fatal` |
 
 **빈 값은 "지정 안 함"을 뜻한다.** 인자를 주지 않으면 YAML 값이 그대로 살아 있고, 준 것만 덮어쓴다.
@@ -257,10 +263,31 @@ ros2 launch uwb_driver uwb_driver.launch.py --show-args
 
 YAML 값이 `declare_parameter`의 기본값 자리로 들어가고, `-p`(run) 또는 launch 인자가 그 위를 덮는다. 예를 들어 YAML에 `baud: 115200`이 있어도 `-p baud:=460800`을 주면 460800이 쓰인다.
 
+### 7.4 리스너 모드 — 지상국에서 태그 출력 받기
+
+현장에서는 태그(INITF)에 PC를 붙일 수 없다. 태그는 측정 행을 nRF52 2.4 GHz 라디오(ESB)로 미러링하고, 지상국의 두 번째 보드(**LISTENF**)가 같은 행을 UART로 그대로 출력한다. 리스너 출력은 태그 출력과 **바이트 단위로 같다**(패킷 손실 시 그 라운드의 일부 행만 빠지고 행 단위 정렬은 유지). 그래서 드라이버는 파싱·토픽을 그대로 두고, **어느 보드에 붙는지와 초기화 명령만** `mode`로 바꾼다.
+
+| | `mode: tag` (기본) | `mode: listener` |
+|---|---|---|
+| 붙는 포트 | 태그의 SEGGER(UART) 포트 | 리스너의 SEGGER(UART) 포트 |
+| 오픈 후 전송 | `init_cmds` (`STOP → DIAG 1 → INITF …`) | `listener_init_cmds` (`STOP → LINK <n> → LINKSTAT 0 → LISTENF`) |
+| 종료 시 | `STOP` | `STOP` |
+
+```bash
+ros2 run uwb_driver uwb_serial_node.py --ros-args -p mode:=listener -p port:=/dev/ttyACM3
+ros2 launch uwb_driver uwb_driver.launch.py mode:=listener port:=/dev/ttyACM3
+```
+
+- 태그는 미리 `LINK <n>` → `SETAPP INITF` → `SAVE`로 설정해 현장에서 자동 시작하게 둔다. 리스너의 `LINK <n>`은 그 값과 같아야 한다(1~255, 85·170 제외).
+- 확인: 리스너 포트에서 `LINKSTAT` → `RX link <n> pkts N lost 0 skipped 0 bad 0 …`. `lost`가 늘면 거리·차폐 문제.
+- 리스너 포트를 `screen` 등 다른 프로그램으로 열어 둔 채 노드를 띄우면 `Device or resource busy`로 열리지 않는다. 포트는 한 번에 하나만 연다.
+- 태그·리스너 펌웨어와 `LINK`/`LISTENF`/`LINKSTAT` 명령의 상세는 펌웨어 저장소의 Listener 문서를 본다.
+
 ### 실행 순서
 
 1. **앵커** 기동: 앵커마다 고유 주소로 `RESPF -MULTI -ADDR=<n> -PADDR=0` (n=1..8) ([3절](#3-펌웨어fira-cli-설정--앵커태그-명령))
 2. **태그(드라이버)** 실행: 노드가 YAML의 `init_cmds`(`STOP → DIAG 1 → INITF -MULTI ...`)를 자동 전송 → 8슬롯 블록 출력 → 응답 앵커만 퍼블리시·기록
+   - 지상국 구성이면 태그 대신 **리스너** 포트에 `mode:=listener`로 붙는다 ([7.4절](#74-리스너-모드--지상국에서-태그-출력-받기)). 태그는 현장에서 자동 시작.
 
 앵커가 먼저 듣고 있어야 태그가 세션을 연다. 앵커 설정은 [`tools/`의 `uwb-up`](docs/how%20to%20use%20tools.md)으로 한 번에 할 수도 있다.
 

@@ -19,9 +19,9 @@
 `~/.bashrc`에 아래 두 줄이 들어 있으면 어느 디렉터리에서든 쓸 수 있다. 이미 등록되어 있다.
 
 ```bash
-# --- UWB_FMW fleet control (uwb-list / uwb-anchors / uwb-tag / uwb-up / uwb-log) ---
-[ -f /home/incsl-yb/SynologyDrive/Repository/UWB_FMW/tools/uwb.sh ] && \
-    source /home/incsl-yb/SynologyDrive/Repository/UWB_FMW/tools/uwb.sh
+# --- uwb_driver fleet control (uwb-list / uwb-anchors / uwb-tag / uwb-up / uwb-log) ---
+[ -f /home/incsl-yb/ros2_humble/src/fire_dept/uwb/uwb_driver/tools/uwb.sh ] && \
+    source /home/incsl-yb/ros2_humble/src/fire_dept/uwb/uwb_driver/tools/uwb.sh
 
 # --- J-Link flashing (uwb-ports / uwb-flash / uwb-flash-list) ---
 [ -f /home/incsl-yb/ros2_humble/src/fire_dept/uwb/uwb_driver/tools/flash.sh ] && \
@@ -30,7 +30,7 @@
 
 수정 후에는 새 터미널을 열거나 `sb`(= `source ~/.bashrc`)를 실행한다.
 
-> `uwb-*` 함수는 `UWB_FMW` 저장소의 `uwb_ctl.py`를 실행한다(이 저장소의 `tools/uwb_ctl.py`와 내용은 동일하다). 이 저장소 쪽을 쓰고 싶으면 `export UWB_ROOT=~/ros2_humble/src/fire_dept/uwb/uwb_driver` 를 source 줄 **앞**에 둔다.
+> `uwb-*` 함수는 **이 저장소**의 `tools/uwb_ctl.py`를 실행한다(`uwb.sh`가 자기 저장소를 `UWB_ROOT` 기본값으로 잡음). 다른 저장소의 것을 쓰고 싶으면 `export UWB_ROOT=<경로>` 를 source 줄 **앞**에 둔다.
 
 ### 의존성
 
@@ -52,7 +52,7 @@ conda가 활성화되어 있으면 `conda deactivate` 후 사용한다.
 | **Nordic** CDC | nRF52833의 자체 USB | CLI 콘솔. 앵커는 이것만 쓴다 | 115200 (CDC라 실제로는 무시됨) |
 | **SEGGER** VCOM | J-Link OB가 물고 있는 UART | 펌웨어 굽기 + **태그 측정 데이터** | **460800** (실제 UART, 펌웨어와 일치해야 함) |
 
-- **앵커**는 Nordic 포트로만 제어한다. J-Link 케이블이 없어도 된다.
+- **앵커**는 Nordic 포트로 제어한다. J-Link 케이블이 없어도 된다. **Nordic 포트가 하나도 없으면**(모든 보드가 J-Link 케이블만 꽂힌 구성) 앵커도 SEGGER 포트 460800으로 제어한다 — UART 펌웨어라 CLI가 UART에 떠 있기 때문이다. `uwb-list`가 `(UART)`로 표시한다.
 - **태그**는 `UART 1` 명령으로 콘솔을 UART로 전환한 뒤, **SEGGER 포트로 측정 블록을 뱉는다.** 전환 후 Nordic 포트는 입력은 받지만 아무것도 출력하지 않는다.
 
 ### 포트 확인 — `uwb-ports`
@@ -209,7 +209,16 @@ uwb-detect-tag        # J-Link가 물린 보드의 FICR을 SWD로 읽어 일련�
 export UWB_TAG_SERIAL=D8EC074E4BA0
 ```
 
-**앵커 주소는 일련번호 정렬 순서로 자동 배정된다.** 같은 보드들이 꽂혀 있는 한 주소는 바뀌지 않는다. `uwb-list`로 미리 확인할 수 있다.
+J-Link 케이블만 꽂힌 구성에서는 Nordic 일련번호가 버스에 없으므로 **태그의 J-Link 일련번호**(`uwb-ports`의 SN, 앞의 0은 있어도 없어도 됨)를 대신 준다. 리스너(LISTENF) 보드가 함께 꽂혀 있으면 앵커로 세어지지 않도록 `UWB_LISTENER_SERIAL`에 그 J-Link 일련번호를 준다. 둘 다 [`tools/uwb.sh`](../tools/uwb.sh)에 기본값이 있다.
+
+```bash
+export UWB_TAG_SERIAL=760216345          # 태그 J-Link SN (태그가 현장에 있어 버스에 없으면 그대로 둬도 된다)
+export UWB_LISTENER_SERIAL=000760215995  # 리스너 J-Link SN
+```
+
+**앵커 주소는 `/dev/ttyACM` 번호 오름차순으로 자동 배정된다.** (가장 낮은 ACM 번호 = `ADDR=1`, 그다음 `ADDR=2` …) `uwb-list`로 미리 확인할 수 있다.
+
+> ⚠️ `/dev/ttyACM*` 번호는 뽑았다 꽂으면 밀리므로, 보드 구성이 바뀌면 주소도 바뀔 수 있다. 꽂힌 세트가 그대로인 동안에만 주소가 유지된다.
 
 ### 기동
 
@@ -324,10 +333,10 @@ uwb-stop
 | 증상 | 원인 / 대처 |
 |---|---|
 | `firmware 포트: 0개` | J-Link 케이블 미연결. 앵커는 없어도 되지만 **굽기와 태그 UART에는 필수** |
-| `no Nordic node with serial ...` | `UWB_TAG_SERIAL`이 틀림. `uwb-detect-tag`로 다시 확인 |
+| `no board with serial ...` | `UWB_TAG_SERIAL`이 틀림(Nordic 일련번호, J-Link만 꽂힌 구성이면 태그의 J-Link SN). `uwb-detect-tag`/`uwb-ports`로 확인. 태그가 현장에 나가 있어 버스에 없으면 정상이다 |
 | `no SEGGER node: plug the tag's J-Link cable` | 태그에 J-Link 케이블을 꽂아야 측정 데이터를 받는다 |
 | `no clean response at 460800 baud after switching` | 보드의 UART baud가 460800이 아님. `UARTBAUD` 확인 |
-| `asked for 8 anchors, found 3` | 꽂힌 보드가 부족하거나 태그가 앵커로 잘못 세어짐 |
+| `asked for 8 anchors, found 3` | 꽂힌 보드가 부족하거나 태그·리스너가 앵커로 잘못 세어짐(`UWB_TAG_SERIAL`/`UWB_LISTENER_SERIAL` 확인). `found 0`이면 대개 Nordic 포트도 J-Link 포트도 안 잡힌 것 |
 | 글자가 깨져 보임 | baud 불일치가 대부분. 케이블/허브 품질도 확인 |
 | 아무것도 안 나옴 | 포트가 틀렸거나(번호가 밀렸을 수 있음), 태그가 `INITF`를 안 받았거나, 다른 프로그램이 포트를 점유 중 |
 | 포트를 못 염 (`Permission denied`) | `sudo usermod -aG dialout $USER` 후 재로그인 |

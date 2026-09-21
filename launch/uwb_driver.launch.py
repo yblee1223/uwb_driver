@@ -8,6 +8,7 @@
 사용 예:
     ros2 launch uwb_driver uwb_driver.launch.py
     ros2 launch uwb_driver uwb_driver.launch.py port:=/dev/ttyACM0
+    ros2 launch uwb_driver uwb_driver.launch.py mode:=listener port:=/dev/ttyACM3
     ros2 launch uwb_driver uwb_driver.launch.py config:=/path/to.yaml log_csv:=true
     ros2 launch uwb_driver uwb_driver.launch.py log_level:=debug
 """
@@ -23,6 +24,7 @@ from launch_ros.actions import Node
 
 def _setup(context, *args, **kwargs):
     config    = LaunchConfiguration('config').perform(context)
+    mode      = LaunchConfiguration('mode').perform(context)
     port      = LaunchConfiguration('port').perform(context)
     baud      = LaunchConfiguration('baud').perform(context)
     topic     = LaunchConfiguration('topic').perform(context)
@@ -33,6 +35,8 @@ def _setup(context, *args, **kwargs):
     params = {'config': config}
 
     # 아래 옵션들은 빈 값이 아니면(=사용자가 지정하면) YAML 값을 덮어쓴다.
+    if mode:
+        params['mode'] = mode
     if port:
         params['port'] = port
     if baud:
@@ -64,6 +68,9 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'config', default_value=default_config,
             description='파라미터 YAML 경로 (노드가 직접 읽음)'),
+        DeclareLaunchArgument(
+            'mode', default_value='',
+            description='tag | listener 오버라이드 (빈 값이면 YAML 값 사용)'),
         DeclareLaunchArgument(
             'port', default_value='',
             description='시리얼 포트 오버라이드 (빈 값이면 YAML 값 사용)'),

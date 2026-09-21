@@ -9,8 +9,15 @@ measurement output.
 
 The tag is named by its Nordic USB serial, either with --tag or through
 UWB_TAG_SERIAL. Everything else on the bus is treated as an anchor and given a
-short address from its position in the serial-sorted list, so addresses stay
-stable as long as the same boards are plugged in.
+short address from its /dev/ttyACM order (lowest ACM number = ADDR 1). ACM
+numbers can shift on replug, so an address is only stable while the set of
+plugged-in boards does not change.
+
+When no Nordic node is on the bus at all, the boards are plugged in by their
+J-Link cable only and the firmware has its CLI on the UART, so the SEGGER nodes
+are driven instead (460800). In that case --tag may also be the tag's J-Link
+serial, and --listener / UWB_LISTENER_SERIAL names the LISTENF board so it is
+not counted as an anchor.
 """
 
 import argparse
@@ -63,18 +70,49 @@ def discover():
     return sorted(boards, key=lambda b: (b.kind, b.serial))
 
 
-def split(boards, tag_serial):
-    """Separate the fleet into the tag's two nodes and the anchor list."""
+def dev_num(dev):
+    """Sort key for /dev/ttyACM* by trailing number, so ACM2 < ACM10."""
+    m = re.search(r"(\d+)\s*$", dev)
+    return (int(m.group(1)), dev) if m else (1 << 30, dev)
+
+
+def same_serial(a, b):
+    """J-Link serials show up with and without leading zeros (000760216345 / 760216345)."""
+    return a == b or (a.isdigit() and b.isdigit() and int(a) == int(b))
+
+
+def split(boards, tag_serial, listener_serial=""):
+    """Separate the fleet into the tag's two nodes, the listener and the anchors.
+
+    Anchor addresses are assigned by /dev/ttyACM order: the anchor on the
+    lowest-numbered ACM node gets ADDR=1, the next ADDR=2, and so on. Note
+    that ACM numbers can shift on replug, so a given board's address is only
+    stable while nothing is unplugged.
+
+    Anchors are driven over their Nordic console when there is one. With no
+    Nordic node on the bus the boards are on their J-Link cable only and the
+    CLI is on the UART, so the SEGGER nodes minus tag and listener are the
+    anchors instead.
+    """
     nordic = [b for b in boards if b.kind == "Nordic"]
     segger = [b for b in boards if b.kind == "SEGGER"]
 
     tag_usb = next((b for b in nordic if b.serial == tag_serial), None)
-    tag_uart = segger[0] if len(segger) == 1 else None
-    anchors = [b for b in nordic if b.serial != tag_serial]
+    tag_uart = next((b for b in segger if same_serial(b.serial, tag_serial)), None)
+    if tag_uart is None and len(segger) == 1:
+        tag_uart = segger[0]
+    listener = next((b for b in segger
+                     if listener_serial and same_serial(b.serial, listener_serial)), None)
+
+    if nordic:
+        pool = [b for b in nordic if b.serial != tag_serial]
+    else:
+        pool = [b for b in segger if b is not tag_uart and b is not listener]
+    anchors = sorted(pool, key=lambda b: dev_num(b.dev))
 
     for i, a in enumerate(anchors, start=1):
         a.addr = i
-    return tag_usb, tag_uart, anchors
+    return tag_usb, tag_uart, listener, anchors
 
 
 def write_paced(s, text):
@@ -177,17 +215,23 @@ def detect_tag(_args):
 
 def cmd_list(args):
     boards = discover()
-    tag_usb, tag_uart, anchors = split(boards, args.tag)
+    tag_usb, tag_uart, listener, anchors = split(boards, args.tag, args.listener)
     print(f"{'device':<16} {'kind':<7} {'serial':<14} role")
     print("-" * 52)
     if tag_usb:
         print(f"{tag_usb.dev:<16} {tag_usb.kind:<7} {tag_usb.serial:<14} TAG (console)")
     if tag_uart:
         print(f"{tag_uart.dev:<16} {tag_uart.kind:<7} {tag_uart.serial:<14} TAG (UART data)")
+    if listener:
+        print(f"{listener.dev:<16} {listener.kind:<7} {listener.serial:<14} LISTENER (UART)")
     for a in anchors:
-        print(f"{a.dev:<16} {a.kind:<7} {a.serial:<14} anchor ADDR={a.addr}")
-    if not tag_usb:
-        print(f"\nno Nordic node with serial {args.tag}: pass --tag or set UWB_TAG_SERIAL",
+        via = " (UART)" if a.kind == "SEGGER" else ""
+        print(f"{a.dev:<16} {a.kind:<7} {a.serial:<14} anchor ADDR={a.addr}{via}")
+    if not any(b.kind == "Nordic" for b in boards):
+        print(f"\nno Nordic node on the bus: anchors are driven over their J-Link UART at {SEGGER_BAUD}")
+    if not tag_usb and not tag_uart:
+        print(f"\nno board with serial {args.tag}: pass --tag or set UWB_TAG_SERIAL "
+              "(Nordic USB serial, or the tag's J-Link serial on a J-Link only bus)",
               file=sys.stderr)
         print("run 'uwb_ctl.py detect-tag' to find it", file=sys.stderr)
         return 1
@@ -196,7 +240,7 @@ def cmd_list(args):
 
 def cmd_anchors(args):
     boards = discover()
-    _, _, anchors = split(boards, args.tag)
+    _, _, _, anchors = split(boards, args.tag, args.listener)
     anchors = anchors[: args.count]
     if len(anchors) < args.count:
         print(f"asked for {args.count} anchors, found {len(anchors)}", file=sys.stderr)
@@ -204,18 +248,30 @@ def cmd_anchors(args):
 
     failed = 0
     for a in anchors:
-        cmds = ["STOP", f"RESPF -MULTI -ADDR={a.addr} -PADDR={args.peer} -ID={args.session}"]
+        respf = f"RESPF -MULTI -ADDR={a.addr} -PADDR={args.peer} -ID={args.session}"
+        # 설정 적용(+시작). --save면 부팅앱 지정 후 정지 상태로 SAVE, 그다음 재시작.
+        cmds = ["STOP", respf]
         if args.save:
-            cmds += ["STOP", "SETAPP RESPF", "SAVE"]
+            cmds += ["STOP", "SETAPP RESPF", "SAVE", respf]
         out, err = converse(a, cmds)
+        if not err and not out.strip():
+            # A silent SEGGER node is usually the OB stuck on an old line rate;
+            # kick it and send the (idempotent) sequence once more.
+            kick_line_coding(a.dev, a.baud)
+            out, err = converse(a, cmds)
         if err:
             print(f"ADDR={a.addr:<3} {a.dev:<16} {a.serial:<14} OPEN FAILED: {err}")
             failed += 1
             continue
         bad = re.search(r"(Incorrect|INVALID|not a valid|unknown argument|failed)", out, re.I)
-        status = "FAILED: " + bad.group(0) if bad else "ok"
-        print(f"ADDR={a.addr:<3} {a.dev:<16} {a.serial:<14} {status}")
         if bad:
+            status = "FAILED: " + bad.group(0)
+        elif not out.strip():
+            status = "FAILED: no response"
+        else:
+            status = "ok"
+        print(f"ADDR={a.addr:<3} {a.dev:<16} {a.serial:<14} {status}")
+        if status != "ok":
             failed += 1
     print(f"\n{len(anchors) - failed}/{len(anchors)} anchors started"
           + (" and saved" if args.save else ""))
@@ -224,8 +280,8 @@ def cmd_anchors(args):
 
 def cmd_tag(args):
     boards = discover()
-    tag_usb, tag_uart, anchors = split(boards, args.tag)
-    if not tag_usb:
+    tag_usb, tag_uart, _, anchors = split(boards, args.tag, args.listener)
+    if not tag_usb and not tag_uart:
         print(f"tag {args.tag} not found on the bus", file=sys.stderr)
         return 1
     if not tag_uart:
@@ -234,17 +290,24 @@ def cmd_tag(args):
 
     peers = ",".join(str(i) for i in range(1, args.count + 1))
 
-    # Switch the console to the UART first, then drive the session from there:
-    # once UART is on, the USB node still accepts input but prints nothing.
-    out, err = converse(tag_usb, ["STOP", "UART"])
-    if err:
-        print(f"tag console {tag_usb.dev}: {err}", file=sys.stderr)
-        return 1
-    if "UART: 0" in out:
-        converse(tag_usb, ["UART 1"])
-        print(f"{tag_usb.dev}: switched to UART")
+    if tag_usb:
+        # Switch the console to the UART first, then drive the session from there:
+        # once UART is on, the USB node still accepts input but prints nothing.
+        out, err = converse(tag_usb, ["STOP", "UART"])
+        if err:
+            print(f"tag console {tag_usb.dev}: {err}", file=sys.stderr)
+            return 1
+        if "UART: 0" in out:
+            converse(tag_usb, ["UART 1"])
+            print(f"{tag_usb.dev}: switched to UART")
+        else:
+            print(f"{tag_usb.dev}: already on UART")
     else:
-        print(f"{tag_usb.dev}: already on UART")
+        # No Nordic console to send UART 1 from: the CLI has to be on the UART
+        # already (J-Link only bus). Stop a running session here first, because
+        # the line rate kick below wedges the OB if the port is streaming.
+        converse(tag_uart, ["STOP"])
+        print(f"{tag_uart.dev}: no Nordic node for the tag, assuming its console is on UART")
 
     # deca_uart_init() has just run and the OB has to pick up the new line
     # coding, so the first probe can land on a half configured link.
@@ -280,8 +343,8 @@ def cmd_tag(args):
 
 def cmd_stop(args):
     boards = discover()
-    tag_usb, tag_uart, anchors = split(boards, args.tag)
-    for b in ([tag_uart] if tag_uart else []) + ([tag_usb] if tag_usb else []) + anchors:
+    tag_usb, tag_uart, listener, anchors = split(boards, args.tag, args.listener)
+    for b in [x for x in (tag_uart, tag_usb, listener) if x] + anchors:
         out, err = converse(b, ["STOP"], wait=0.6)
         print(f"{b.dev:<16} {b.kind:<7} {b.serial:<14} {'ERR ' + err if err else 'stopped'}")
     return 0
@@ -289,8 +352,10 @@ def cmd_stop(args):
 
 def cmd_status(args):
     boards = discover()
-    tag_usb, tag_uart, anchors = split(boards, args.tag)
-    targets = ([("TAG ", tag_uart)] if tag_uart else []) + [("anch", a) for a in anchors]
+    tag_usb, tag_uart, listener, anchors = split(boards, args.tag, args.listener)
+    targets = (([("TAG ", tag_uart)] if tag_uart else [])
+               + ([("LSTN", listener)] if listener else [])
+               + [("anch", a) for a in anchors])
     for label, b in targets:
         out, err = converse(b, ["STAT", "TXSTAT"], wait=1.0)
         if err:
@@ -306,7 +371,7 @@ def cmd_status(args):
 
 def cmd_log(args):
     boards = discover()
-    _, tag_uart, _ = split(boards, args.tag)
+    _, tag_uart, _, _ = split(boards, args.tag, args.listener)
     if not tag_uart:
         print("no SEGGER node to log from", file=sys.stderr)
         return 1
@@ -340,7 +405,11 @@ def main():
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--tag", default=os.environ.get("UWB_TAG_SERIAL", ""),
-                   help="Nordic USB serial of the tag (env UWB_TAG_SERIAL)")
+                   help="Nordic USB serial of the tag, or its J-Link serial on a "
+                        "J-Link only bus (env UWB_TAG_SERIAL)")
+    p.add_argument("--listener", default=os.environ.get("UWB_LISTENER_SERIAL", ""),
+                   help="J-Link serial of the LISTENF board, kept out of the anchor "
+                        "list (env UWB_LISTENER_SERIAL)")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("detect-tag", help="read FICR over SWD to name the tag's Nordic serial").set_defaults(fn=detect_tag)
